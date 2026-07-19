@@ -41,7 +41,7 @@ Parameters:
 
   LookaheadDays:
     Type: Number
-    Default: 30
+    Default: 3
     Description: Number of departure dates to search starting from tomorrow
 
   RequestDelaySeconds:
