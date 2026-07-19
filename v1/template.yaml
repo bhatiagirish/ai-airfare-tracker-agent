@@ -1,0 +1,197 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: AI Airfare Tracker Agent v1 - Monitors airline ticket prices and sends AI-powered travel insights via email.
+
+Parameters:
+  SecretName:
+    Type: String
+    Description: Name of the Secrets Manager secret containing the SerpAPI API key
+    Default: airfare-tracker/serpapi
+
+  SenderEmail:
+    Type: String
+    Description: Verified SES sender email address
+
+  RecipientEmail:
+    Type: String
+    Description: Verified SES recipient email address
+
+  Origin:
+    Type: String
+    Default: JFK
+    Description: IATA code for departure airport
+
+  Destination:
+    Type: String
+    Default: DEL
+    Description: IATA code for destination airport
+
+  TripType:
+    Type: String
+    Default: ROUND_TRIP
+    AllowedValues:
+      - ROUND_TRIP
+      - ONE_WAY
+    Description: Trip type (ROUND_TRIP or ONE_WAY)
+
+  TripDurationDays:
+    Type: Number
+    Default: 14
+    Description: Trip duration in days (used for round-trip return date calculation)
+
+  LookaheadDays:
+    Type: Number
+    Default: 30
+    Description: Number of departure dates to search starting from tomorrow
+
+  RequestDelaySeconds:
+    Type: String
+    Default: '1.0'
+    Description: Delay in seconds between SerpAPI requests
+
+  Adults:
+    Type: Number
+    Default: 1
+    Description: Number of adult travelers
+
+  TravelClass:
+    Type: String
+    Default: ECONOMY
+    AllowedValues:
+      - ECONOMY
+      - PREMIUM_ECONOMY
+      - BUSINESS
+      - FIRST
+    Description: Cabin class
+
+  Currency:
+    Type: String
+    Default: USD
+    Description: Currency code for pricing
+
+  NonStop:
+    Type: String
+    Default: 'false'
+    AllowedValues:
+      - 'true'
+      - 'false'
+    Description: Whether to search only non-stop flights
+
+  BedrockModelId:
+    Type: String
+    Default: amazon.nova-lite-v1:0
+    Description: Amazon Bedrock model ID for AI recommendations
+
+  LogLevel:
+    Type: String
+    Default: INFO
+    AllowedValues:
+      - DEBUG
+      - INFO
+      - WARNING
+      - ERROR
+    Description: Lambda function log level
+
+Globals:
+  Function:
+    Timeout: 300
+    MemorySize: 512
+    Runtime: python3.12
+
+Resources:
+  AirfareTrackerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: ai-airfare-tracker
+      Handler: AirfareAgent.lambda_handler
+      CodeUri: src/
+      Description: Monitors airfare prices and sends AI-powered email reports
+      Environment:
+        Variables:
+          SECRET_NAME: !Ref SecretName
+          SENDER_EMAIL: !Ref SenderEmail
+          RECIPIENT_EMAIL: !Ref RecipientEmail
+          ORIGIN: !Ref Origin
+          DESTINATION: !Ref Destination
+          TRIP_TYPE: !Ref TripType
+          TRIP_DURATION_DAYS: !Ref TripDurationDays
+          LOOKAHEAD_DAYS: !Ref LookaheadDays
+          REQUEST_DELAY_SECONDS: !Ref RequestDelaySeconds
+          ADULTS: !Ref Adults
+          TRAVEL_CLASS: !Ref TravelClass
+          CURRENCY: !Ref Currency
+          NON_STOP: !Ref NonStop
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          LOG_LEVEL: !Ref LogLevel
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - secretsmanager:GetSecretValue
+              Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${SecretName}*'
+            - Effect: Allow
+              Action:
+                - ses:SendEmail
+                - ses:SendRawEmail
+              Resource: '*'
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource: !Sub 'arn:aws:bedrock:${AWS::Region}::foundation-model/${BedrockModelId}'
+            - Effect: Allow
+              Action:
+                - logs:CreateLogGroup
+                - logs:CreateLogStream
+                - logs:PutLogEvents
+              Resource: '*'
+
+  AirfareTrackerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AirfareTrackerFunction}'
+      RetentionInDays: 30
+
+  DailySchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: airfare-tracker-daily
+      Description: Triggers the AI Airfare Tracker Lambda every morning at 7:00 AM Eastern
+      ScheduleExpression: cron(0 7 * * ? *)
+      ScheduleExpressionTimezone: America/New_York
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      State: ENABLED
+      Target:
+        Arn: !GetAtt AirfareTrackerFunction.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: airfare-tracker-scheduler-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: InvokeLambdaPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource: !GetAtt AirfareTrackerFunction.Arn
+
+Outputs:
+  AirfareTrackerFunctionArn:
+    Description: ARN of the Airfare Tracker Lambda function
+    Value: !GetAtt AirfareTrackerFunction.Arn
+
+  ScheduleArn:
+    Description: ARN of the EventBridge Scheduler schedule
+    Value: !GetAtt DailySchedule.Arn
